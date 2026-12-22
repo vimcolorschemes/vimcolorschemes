@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const repositoryBatchSize = 100;
 const outputPath = path.join(
   process.cwd(),
   'public',
@@ -133,31 +134,41 @@ export function buildSearchManifest(repositoryRows, colorschemeRows) {
   );
 }
 
+export async function loadSearchManifest(client) {
+  const { rows } = await client.execute(
+    `SELECT r.id, r.owner_name, r.name, r.description, r.github_url, r.stargazers_count, r.week_stargazers_count, r.github_created_at, r.pushed_at
+     FROM repositories r
+     WHERE r.has_dark = 1 OR r.has_light = 1
+     ORDER BY r.week_stargazers_count DESC, r.id`,
+  );
+
+  const repositories = [];
+  for (let i = 0; i < rows.length; i += repositoryBatchSize) {
+    const batch = rows.slice(i, i + repositoryBatchSize);
+    const repositoryIds = batch.map(row => row.id);
+    const placeholders = repositoryIds.map(() => '?').join(', ');
+    const result = await client.execute({
+      sql: `SELECT cs.repository_id as repo_id, cs.id as cs_id, cs.name as cs_name, csg.background as csg_background, csg.name as csg_name, csg.hex_code as csg_hex_code, csg.bold as csg_bold, csg.italic as csg_italic, csg.underline as csg_underline, csg.undercurl as csg_undercurl, csg.underdouble as csg_underdouble, csg.underdotted as csg_underdotted, csg.underdashed as csg_underdashed, csg.strikethrough as csg_strikethrough, csg.reverse as csg_reverse
+       FROM colorschemes cs
+       LEFT JOIN colorscheme_groups csg ON csg.colorscheme_id = cs.id
+       WHERE cs.repository_id IN (${placeholders})
+       ORDER BY cs.repository_id, cs.id, csg.id`,
+      args: repositoryIds,
+    });
+
+    repositories.push(...buildSearchManifest(batch, result.rows));
+  }
+
+  return repositories;
+}
+
 async function main() {
   const client = createClient({
     url: getDatabaseURL(),
     authToken: process.env.DATABASE_AUTH_TOKEN,
   });
 
-  const [repositoryResult, colorschemeResult] = await Promise.all([
-    client.execute(
-      `SELECT r.id, r.owner_name, r.name, r.description, r.github_url, r.stargazers_count, r.week_stargazers_count, r.github_created_at, r.pushed_at
-       FROM repositories r
-       WHERE r.has_dark = 1 OR r.has_light = 1
-       ORDER BY r.week_stargazers_count DESC, r.id`,
-    ),
-    client.execute(
-      `SELECT cs.repository_id as repo_id, cs.id as cs_id, cs.name as cs_name, csg.background as csg_background, csg.name as csg_name, csg.hex_code as csg_hex_code, csg.bold as csg_bold, csg.italic as csg_italic, csg.underline as csg_underline, csg.undercurl as csg_undercurl, csg.underdouble as csg_underdouble, csg.underdotted as csg_underdotted, csg.underdashed as csg_underdashed, csg.strikethrough as csg_strikethrough, csg.reverse as csg_reverse
-       FROM colorschemes cs
-       LEFT JOIN colorscheme_groups csg ON csg.colorscheme_id = cs.id
-       ORDER BY cs.repository_id, cs.id, csg.id`,
-    ),
-  ]);
-
-  const repositories = buildSearchManifest(
-    repositoryResult.rows,
-    colorschemeResult.rows,
-  );
+  const repositories = await loadSearchManifest(client);
 
   await mkdir(path.dirname(outputPath), { recursive: true });
   await writeFile(outputPath, JSON.stringify(repositories));

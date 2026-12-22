@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { buildSearchManifest } from '../../../scripts/generate-search-manifest.mjs';
+import {
+  buildSearchManifest,
+  loadSearchManifest,
+} from '../../../scripts/generate-search-manifest.mjs';
 
 const repositoryRow = {
   id: 1,
@@ -17,6 +20,50 @@ const repositoryRow = {
   github_created_at: '2024-01-01T00:00:00.000Z',
   pushed_at: '2024-02-01T00:00:00.000Z',
 };
+
+describe('loadSearchManifest', () => {
+  it('skips the colorscheme query when no repositories are visible', async () => {
+    const execute = vi.fn().mockResolvedValue({ rows: [] });
+
+    expect(await loadSearchManifest({ execute })).toEqual([]);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves order and previews across sequential batches of 100', async () => {
+    const repositories = Array.from({ length: 201 }, (_, i) => ({
+      ...repositoryRow,
+      id: 201 - i,
+      name: `theme-${i}`,
+    }));
+    const colorschemes = [1, 2, 101, 102].map(id => ({
+      repo_id: id,
+      cs_id: id,
+      cs_name: `scheme-${id}`,
+      csg_background: 'dark',
+      csg_name: 'Normal',
+      csg_hex_code: '#111111',
+      csg_bold: 1,
+    }));
+    let offset = 0;
+    const execute = vi
+      .fn(async ({ sql, args }) => {
+        const batch = repositories.slice(offset, offset + 100);
+        expect(args).toEqual(batch.map(row => row.id));
+        expect(sql).toContain(
+          `WHERE cs.repository_id IN (${args.map(() => '?').join(', ')})`,
+        );
+        await Promise.resolve();
+        offset += batch.length;
+        return { rows: colorschemes.filter(row => args.includes(row.repo_id)) };
+      })
+      .mockResolvedValueOnce({ rows: repositories });
+
+    expect(await loadSearchManifest({ execute })).toEqual(
+      buildSearchManifest(repositories, colorschemes),
+    );
+    expect(execute).toHaveBeenCalledTimes(4);
+  });
+});
 
 describe('buildSearchManifest', () => {
   it('builds repository entries with manifest defaults', () => {
