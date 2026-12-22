@@ -4,6 +4,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { loadColorschemesForRepositories } from '../src/services/colorschemes.ts';
+
 const repositoryBatchSize = 100;
 const outputPath = path.join(
   process.cwd(),
@@ -11,17 +13,6 @@ const outputPath = path.join(
   'search',
   'repositories.json',
 );
-const booleanColorGroupAttributes = [
-  'bold',
-  'italic',
-  'underline',
-  'undercurl',
-  'underdouble',
-  'underdotted',
-  'underdashed',
-  'strikethrough',
-  'reverse',
-];
 
 function getDatabaseURL() {
   const url = process.env.DATABASE_URL ?? 'file:./database/vimcolorschemes.db';
@@ -38,80 +29,6 @@ function getDatabaseURL() {
   return `file:${path.join(process.cwd(), filePath)}`;
 }
 
-function booleanAttribute(row, key) {
-  const value = row[key];
-  return value === true || value === 1;
-}
-
-function rowToColorGroup(row, name, hexCode) {
-  const group = { name, hexCode };
-
-  for (const attribute of booleanColorGroupAttributes) {
-    if (booleanAttribute(row, `csg_${attribute}`)) {
-      group[attribute] = true;
-    }
-  }
-
-  return group;
-}
-
-function appendColorschemeRow(colorschemeMap, row) {
-  const id = row.cs_id;
-  const name = row.cs_name;
-
-  if (!colorschemeMap.has(id)) {
-    colorschemeMap.set(id, {
-      name,
-      backgrounds: [],
-      data: { light: null, dark: null },
-    });
-  }
-
-  const colorscheme = colorschemeMap.get(id);
-  const background = row.csg_background;
-  const groupName = row.csg_name;
-  const hexCode = row.csg_hex_code;
-
-  if (!background || !groupName || !hexCode) {
-    return;
-  }
-
-  const group = rowToColorGroup(row, groupName, hexCode);
-  if (background === 'light') {
-    colorscheme.data.light ??= [];
-    colorscheme.data.light.push(group);
-    if (!colorscheme.backgrounds.includes('light')) {
-      colorscheme.backgrounds.push('light');
-    }
-  } else if (background === 'dark') {
-    colorscheme.data.dark ??= [];
-    colorscheme.data.dark.push(group);
-    if (!colorscheme.backgrounds.includes('dark')) {
-      colorscheme.backgrounds.push('dark');
-    }
-  }
-}
-
-function buildColorschemesByRepo(rows) {
-  const repoMap = new Map();
-
-  for (const row of rows) {
-    const repoId = row.repo_id;
-    if (!repoMap.has(repoId)) {
-      repoMap.set(repoId, new Map());
-    }
-
-    appendColorschemeRow(repoMap.get(repoId), row);
-  }
-
-  const colorschemesByRepo = new Map();
-  for (const [repoId, colorschemeMap] of repoMap) {
-    colorschemesByRepo.set(repoId, Array.from(colorschemeMap.values()));
-  }
-
-  return colorschemesByRepo;
-}
-
 function rowToDTO(row, vimColorSchemes) {
   return {
     name: row.name,
@@ -126,9 +43,7 @@ function rowToDTO(row, vimColorSchemes) {
   };
 }
 
-export function buildSearchManifest(repositoryRows, colorschemeRows) {
-  const colorschemesByRepo = buildColorschemesByRepo(colorschemeRows);
-
+export function buildSearchManifest(repositoryRows, colorschemesByRepo) {
   return repositoryRows.map(row =>
     rowToDTO(row, colorschemesByRepo.get(row.id) ?? []),
   );
@@ -146,17 +61,11 @@ export async function loadSearchManifest(client) {
   for (let i = 0; i < rows.length; i += repositoryBatchSize) {
     const batch = rows.slice(i, i + repositoryBatchSize);
     const repositoryIds = batch.map(row => row.id);
-    const placeholders = repositoryIds.map(() => '?').join(', ');
-    const result = await client.execute({
-      sql: `SELECT cs.repository_id as repo_id, cs.id as cs_id, cs.name as cs_name, csg.background as csg_background, csg.name as csg_name, csg.hex_code as csg_hex_code, csg.bold as csg_bold, csg.italic as csg_italic, csg.underline as csg_underline, csg.undercurl as csg_undercurl, csg.underdouble as csg_underdouble, csg.underdotted as csg_underdotted, csg.underdashed as csg_underdashed, csg.strikethrough as csg_strikethrough, csg.reverse as csg_reverse
-       FROM colorschemes cs
-       LEFT JOIN colorscheme_groups csg ON csg.colorscheme_id = cs.id
-       WHERE cs.repository_id IN (${placeholders})
-       ORDER BY cs.repository_id, cs.id, csg.id`,
-      args: repositoryIds,
-    });
-
-    repositories.push(...buildSearchManifest(batch, result.rows));
+    const colorschemesByRepo = await loadColorschemesForRepositories(
+      client,
+      repositoryIds,
+    );
+    repositories.push(...buildSearchManifest(batch, colorschemesByRepo));
   }
 
   return repositories;

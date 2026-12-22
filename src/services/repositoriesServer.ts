@@ -1,9 +1,13 @@
 import type { Row } from '@libsql/client';
 import { unstable_cache } from 'next/cache';
 
+import {
+  loadAllColorschemes,
+  loadColorschemes,
+  loadColorschemesForRepositories,
+} from '@/services/colorschemes';
 import { DatabaseService } from '@/services/database';
 
-import type { ColorGroupDTO } from '@/models/DTO/colorGroup';
 import { ColorschemeDTO } from '@/models/DTO/colorscheme';
 import { RepositoryDTO } from '@/models/DTO/repository';
 import { Repository } from '@/models/repository';
@@ -30,26 +34,9 @@ type RepositoryKey = {
 };
 
 const FEATURED_REPOSITORY_LIMIT = 3;
-const COLORSCHEME_GROUP_COLS = `
-  csg.background as csg_background,
-  csg.name as csg_name,
-  csg.hex_code as csg_hex_code,
-  csg.bold as csg_bold,
-  csg.italic as csg_italic,
-  csg.underline as csg_underline,
-  csg.undercurl as csg_undercurl,
-  csg.underdouble as csg_underdouble,
-  csg.underdotted as csg_underdotted,
-  csg.underdashed as csg_underdashed,
-  csg.strikethrough as csg_strikethrough,
-  csg.reverse as csg_reverse
-`;
-
 function hydrateRepository(dto: RepositoryDTO): Repository {
   return new Repository(dto);
 }
-
-type ColorschemeMap = Map<number, ColorschemeDTO>;
 
 const REPO_COLS = `r.id, r.owner_name, r.name, r.description, r.github_url, r.stargazers_count, r.week_stargazers_count, r.github_created_at, r.pushed_at`;
 const BASE_CLAUSE = `(r.has_dark = 1 OR r.has_light = 1)`;
@@ -57,154 +44,6 @@ const BASE_CLAUSE = `(r.has_dark = 1 OR r.has_light = 1)`;
 function buildWhereSQL(filter: Filter, clauses: string[]): string {
   const base = filter.background ? [] : [BASE_CLAUSE];
   return `WHERE ${[...base, ...clauses].join(' AND ')}`;
-}
-
-async function loadColorschemes(
-  repositoryId: number,
-): Promise<ColorschemeDTO[]> {
-  const client = DatabaseService.getClient();
-  const result = await client.execute({
-    sql: `SELECT cs.id as cs_id, cs.name as cs_name, ${COLORSCHEME_GROUP_COLS}
-          FROM colorschemes cs
-          LEFT JOIN colorscheme_groups csg ON csg.colorscheme_id = cs.id
-          WHERE cs.repository_id = ?
-          ORDER BY cs.id, csg.id`,
-    args: [repositoryId],
-  });
-
-  return buildColorschemeDTOs(result.rows);
-}
-
-async function loadColorschemesForRepositories(
-  repositoryIds: number[],
-): Promise<Map<number, ColorschemeDTO[]>> {
-  if (!repositoryIds.length) {
-    return new Map();
-  }
-
-  const client = DatabaseService.getClient();
-  const placeholders = repositoryIds.map(() => '?').join(', ');
-  const result = await client.execute({
-    sql: `SELECT cs.repository_id as repo_id, cs.id as cs_id, cs.name as cs_name, ${COLORSCHEME_GROUP_COLS}
-          FROM colorschemes cs
-          LEFT JOIN colorscheme_groups csg ON csg.colorscheme_id = cs.id
-          WHERE cs.repository_id IN (${placeholders})
-          ORDER BY cs.repository_id, cs.id, csg.id`,
-    args: repositoryIds,
-  });
-
-  return buildColorschemesByRepo(result.rows);
-}
-
-async function loadAllColorschemes(): Promise<Map<number, ColorschemeDTO[]>> {
-  const client = DatabaseService.getClient();
-  const result = await client.execute(
-    `SELECT cs.repository_id as repo_id, cs.id as cs_id, cs.name as cs_name, ${COLORSCHEME_GROUP_COLS}
-     FROM colorschemes cs
-     LEFT JOIN colorscheme_groups csg ON csg.colorscheme_id = cs.id
-     ORDER BY cs.repository_id, cs.id, csg.id`,
-  );
-
-  return buildColorschemesByRepo(result.rows);
-}
-
-function booleanAttribute(row: Row, key: string): boolean {
-  const value = row[key] as unknown;
-  return value === true || value === 1;
-}
-
-function appendBooleanAttribute(
-  group: ColorGroupDTO,
-  name: keyof Omit<ColorGroupDTO, 'name' | 'hexCode'>,
-  row: Row,
-  key: string,
-): void {
-  if (booleanAttribute(row, key)) {
-    group[name] = true;
-  }
-}
-
-function rowToColorGroup(
-  row: Row,
-  name: string,
-  hexCode: string,
-): ColorGroupDTO {
-  const group: ColorGroupDTO = {
-    name,
-    hexCode,
-  };
-
-  appendBooleanAttribute(group, 'bold', row, 'csg_bold');
-  appendBooleanAttribute(group, 'italic', row, 'csg_italic');
-  appendBooleanAttribute(group, 'underline', row, 'csg_underline');
-  appendBooleanAttribute(group, 'undercurl', row, 'csg_undercurl');
-  appendBooleanAttribute(group, 'underdouble', row, 'csg_underdouble');
-  appendBooleanAttribute(group, 'underdotted', row, 'csg_underdotted');
-  appendBooleanAttribute(group, 'underdashed', row, 'csg_underdashed');
-  appendBooleanAttribute(group, 'strikethrough', row, 'csg_strikethrough');
-  appendBooleanAttribute(group, 'reverse', row, 'csg_reverse');
-
-  return group;
-}
-
-function appendColorschemeRow(colorschemeMap: ColorschemeMap, row: Row): void {
-  const id = row.cs_id as number;
-  const name = row.cs_name as string;
-
-  if (!colorschemeMap.has(id)) {
-    colorschemeMap.set(id, {
-      name,
-      backgrounds: [],
-      data: { light: null, dark: null },
-    });
-  }
-
-  const cs = colorschemeMap.get(id)!;
-  const background = row.csg_background as string | null;
-  const groupName = row.csg_name as string | null;
-  const hexCode = row.csg_hex_code as string | null;
-
-  if (background && groupName && hexCode) {
-    const group = rowToColorGroup(row, groupName, hexCode);
-    if (background === 'light') {
-      if (!cs.data!.light) cs.data!.light = [];
-      cs.data!.light.push(group);
-      if (!cs.backgrounds.includes('light')) cs.backgrounds.push('light');
-    } else if (background === 'dark') {
-      if (!cs.data!.dark) cs.data!.dark = [];
-      cs.data!.dark.push(group);
-      if (!cs.backgrounds.includes('dark')) cs.backgrounds.push('dark');
-    }
-  }
-}
-
-function buildColorschemeDTOs(rows: Row[]): ColorschemeDTO[] {
-  const colorschemeMap: ColorschemeMap = new Map();
-  for (const row of rows) {
-    appendColorschemeRow(colorschemeMap, row);
-  }
-
-  return Array.from(colorschemeMap.values());
-}
-
-function buildColorschemesByRepo(rows: Row[]): Map<number, ColorschemeDTO[]> {
-  const repoMap = new Map<number, ColorschemeMap>();
-
-  for (const row of rows) {
-    const repoId = row.repo_id as number;
-    if (!repoMap.has(repoId)) {
-      repoMap.set(repoId, new Map());
-    }
-
-    appendColorschemeRow(repoMap.get(repoId)!, row);
-  }
-
-  const colorschemesByRepo = new Map<number, ColorschemeDTO[]>();
-  for (const [repoId, colorschemeMap] of repoMap) {
-    colorschemesByRepo.set(repoId, Array.from(colorschemeMap.values()));
-  }
-
-  return colorschemesByRepo;
 }
 
 function rowToDTO(row: Row, vimColorSchemes: ColorschemeDTO[]): RepositoryDTO {
@@ -306,8 +145,10 @@ async function getRepositoryDTOPage({
   const hasMore = result.rows.length > Constants.REPOSITORY_PAGE_SIZE;
   const rows = result.rows.slice(0, Constants.REPOSITORY_PAGE_SIZE);
   const repositoryIds = rows.map(row => row.id as number);
-  const colorschemesByRepo =
-    await loadColorschemesForRepositories(repositoryIds);
+  const colorschemesByRepo = await loadColorschemesForRepositories(
+    client,
+    repositoryIds,
+  );
 
   return {
     repositories: rowsToDTOs(rows, colorschemesByRepo),
@@ -329,8 +170,10 @@ async function getFeaturedRepositoryDTOs(
   });
 
   const repositoryIds = result.rows.map(row => row.id as number);
-  const colorschemesByRepo =
-    await loadColorschemesForRepositories(repositoryIds);
+  const colorschemesByRepo = await loadColorschemesForRepositories(
+    client,
+    repositoryIds,
+  );
 
   return rowsToDTOs(result.rows, colorschemesByRepo);
 }
@@ -342,7 +185,7 @@ async function getAllRepositoryDTOs(): Promise<RepositoryDTO[]> {
     client.execute(
       `SELECT ${REPO_COLS} FROM repositories r WHERE ${BASE_CLAUSE}`,
     ),
-    loadAllColorschemes(),
+    loadAllColorschemes(client),
   ]);
 
   return rowsToDTOs(repoResult.rows, allColorschemes);
@@ -367,7 +210,7 @@ async function getRepositoryDTO(
   }
 
   const row = result.rows[0];
-  const vimColorSchemes = await loadColorschemes(row.id as number);
+  const vimColorSchemes = await loadColorschemes(client, row.id as number);
   return rowToDTO(row, vimColorSchemes);
 }
 

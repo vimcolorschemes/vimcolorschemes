@@ -8,6 +8,7 @@ import {
   buildSearchManifest,
   loadSearchManifest,
 } from '../../../scripts/generate-search-manifest.mjs';
+import { buildColorschemesByRepo } from '../../services/colorschemes.ts';
 
 const repositoryRow = {
   id: 1,
@@ -59,7 +60,7 @@ describe('loadSearchManifest', () => {
       .mockResolvedValueOnce({ rows: repositories });
 
     expect(await loadSearchManifest({ execute })).toEqual(
-      buildSearchManifest(repositories, colorschemes),
+      buildSearchManifest(repositories, buildColorschemesByRepo(colorschemes)),
     );
     expect(execute).toHaveBeenCalledTimes(4);
   });
@@ -78,7 +79,7 @@ describe('buildSearchManifest', () => {
           pushed_at: null,
         },
       ],
-      [],
+      new Map(),
     );
 
     expect(repositories).toEqual([
@@ -99,7 +100,7 @@ describe('buildSearchManifest', () => {
   it('groups light and dark color data into one colorscheme', () => {
     const repositories = buildSearchManifest(
       [repositoryRow],
-      [
+      buildColorschemesByRepo([
         {
           repo_id: 1,
           cs_id: 11,
@@ -116,7 +117,7 @@ describe('buildSearchManifest', () => {
           csg_name: 'Normal',
           csg_hex_code: '#000000',
         },
-      ],
+      ]),
     );
 
     expect(repositories[0].vimColorSchemes).toEqual([
@@ -134,7 +135,7 @@ describe('buildSearchManifest', () => {
   it('includes only enabled boolean color-group attributes', () => {
     const repositories = buildSearchManifest(
       [repositoryRow],
-      [
+      buildColorschemesByRepo([
         {
           repo_id: 1,
           cs_id: 11,
@@ -165,7 +166,7 @@ describe('buildSearchManifest', () => {
           csg_undercurl: '1',
           csg_underdouble: 2,
         },
-      ],
+      ]),
     );
 
     expect(repositories[0].vimColorSchemes[0].data.dark).toEqual([
